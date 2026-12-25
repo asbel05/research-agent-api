@@ -13,7 +13,8 @@ class Settings(BaseSettings):
     groq_max_tokens: int = 4096
     max_revisions: int = 2
     history_window_messages: int = 10
-    notes_dir: str = "notes"
+    tavily_api_key: str
+    tavily_max_results: int = 3
 
 
 settings = Settings()
