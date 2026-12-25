@@ -47,9 +47,6 @@ def search_web(query: str) -> str:
         logger.error("Error devuelto por Tavily: %s", respuesta["error"])
         return "Error temporal al buscar en la web."
 
-    if not isinstance(respuesta, dict):
-        return "No se obtuvieron resultados válidos de la búsqueda web."
-
     resultados = respuesta.get("results") or []
     if not resultados:
         return f"No se encontraron resultados web para: {consulta}"
