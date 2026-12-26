@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     history_window_messages: int = 10
     tavily_api_key: str
     tavily_max_results: int = 3
+    database_url: str
 
 
 settings = Settings()
