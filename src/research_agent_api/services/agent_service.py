@@ -1,9 +1,17 @@
 import logging
 from uuid import uuid4
 
+from groq import APIError, APITimeoutError, RateLimitError
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
+from psycopg import OperationalError
 
+from research_agent_api.exceptions import (
+    BaseDatosNoDisponibleError,
+    ProveedorLLMError,
+    ProveedorLLMRateLimitError,
+    ProveedorLLMTimeoutError,
+)
 from research_agent_api.graph.research_graph import build_research_graph
 from research_agent_api.schemas.research import (
     HistoryMessage,
@@ -59,7 +67,8 @@ async def run_research(
         resultado = await grafo.ainvoke(entrada, config=config)
     except GraphRecursionError:
         logger.warning(
-            "Se alcanzó recursion_limit para thread_id=%s", thread_id_final)
+            "Se alcanzó recursion_limit para thread_id=%s", thread_id_final
+        )
         return ResearchResponse(
             thread_id=thread_id_final,
             respuesta="No se pudo completar la investigación dentro del límite de pasos.",
@@ -67,6 +76,14 @@ async def run_research(
             fuentes=[],
             revisiones=0,
         )
+    except APITimeoutError as exc:
+        raise ProveedorLLMTimeoutError(str(exc)) from exc
+    except RateLimitError as exc:
+        raise ProveedorLLMRateLimitError(str(exc)) from exc
+    except APIError as exc:
+        raise ProveedorLLMError(str(exc)) from exc
+    except OperationalError as exc:
+        raise BaseDatosNoDisponibleError(str(exc)) from exc
 
     fuentes = []
     for item in resultado.get("fuentes", []):
@@ -87,7 +104,11 @@ async def run_research(
 async def get_thread_history(thread_id: str) -> ThreadHistoryResponse:
     grafo = _obtener_grafo()
     config = {"configurable": {"thread_id": thread_id}}
-    snapshot = await grafo.aget_state(config)
+    try:
+        snapshot = await grafo.aget_state(config)
+    except OperationalError as exc:
+        raise BaseDatosNoDisponibleError(str(exc)) from exc
+
     mensajes_raw = snapshot.values.get(
         "messages", []) if snapshot.values else []
 
@@ -96,12 +117,14 @@ async def get_thread_history(thread_id: str) -> ThreadHistoryResponse:
         if isinstance(mensaje, HumanMessage):
             contenido = str(mensaje.content).strip()
             if contenido:
-                historial.append(HistoryMessage(
-                    rol="user", contenido=contenido))
+                historial.append(
+                    HistoryMessage(rol="user", contenido=contenido)
+                )
         elif isinstance(mensaje, AIMessage):
             contenido = str(mensaje.content).strip()
             if contenido:
-                historial.append(HistoryMessage(
-                    rol="assistant", contenido=contenido))
+                historial.append(
+                    HistoryMessage(rol="assistant", contenido=contenido)
+                )
 
     return ThreadHistoryResponse(thread_id=thread_id, mensajes=historial)
