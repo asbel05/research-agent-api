@@ -2,12 +2,17 @@ import logging
 from uuid import uuid4
 
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_groq import ChatGroq
 from langgraph.errors import GraphRecursionError
 
 from research_agent_api.config import settings
-from research_agent_api.schemas.research import ResearchResponse, SourceItem
+from research_agent_api.schemas.research import (
+    HistoryMessage,
+    ResearchResponse,
+    SourceItem,
+    ThreadHistoryResponse,
+)
 from research_agent_api.tools.research_tools import get_current_date, search_web
 
 logger = logging.getLogger(__name__)
@@ -25,24 +30,45 @@ Reglas:
 _agente = None
 
 
+def _construir_agente(checkpointer=None):
+    modelo = ChatGroq(
+        model=settings.groq_model,
+        api_key=settings.groq_api_key,
+        temperature=0,
+        max_tokens=settings.groq_max_tokens,
+        reasoning_format="parsed",
+        request_timeout=30.0,
+        max_retries=2,
+    )
+    return create_agent(
+        model=modelo,
+        tools=[search_web, get_current_date],
+        system_prompt=SYSTEM_PROMPT,
+        checkpointer=checkpointer,
+    )
+
+
+def init_agent(checkpointer=None) -> None:
+    global _agente
+    _agente = _construir_agente(checkpointer=checkpointer)
+
+
 def _obtener_agente():
     global _agente
     if _agente is None:
-        modelo = ChatGroq(
-            model=settings.groq_model,
-            api_key=settings.groq_api_key,
-            temperature=0,
-            max_tokens=settings.groq_max_tokens,
-            reasoning_format="parsed",
-            request_timeout=30.0,
-            max_retries=2,
-        )
-        _agente = create_agent(
-            model=modelo,
-            tools=[search_web, get_current_date],
-            system_prompt=SYSTEM_PROMPT,
-        )
+        _agente = _construir_agente()
     return _agente
+
+
+def _mensajes_del_turno_actual(mensajes: list) -> list:
+    ultimo_indice_usuario = -1
+    for indice, mensaje in enumerate(mensajes):
+        if isinstance(mensaje, HumanMessage):
+            ultimo_indice_usuario = indice
+
+    if ultimo_indice_usuario == -1:
+        return mensajes
+    return mensajes[ultimo_indice_usuario + 1:]
 
 
 def _extraer_fuentes(mensajes: list) -> list[SourceItem]:
@@ -94,11 +120,15 @@ async def run_research(
 ) -> ResearchResponse:
     thread_id_final = thread_id or uuid4().hex
     agente = _obtener_agente()
+    config = {
+        "configurable": {"thread_id": thread_id_final},
+        "recursion_limit": 8,
+    }
 
     try:
         resultado = await agente.ainvoke(
             {"messages": [{"role": "user", "content": pregunta}]},
-            config={"recursion_limit": 8},
+            config=config,
         )
     except GraphRecursionError:
         logger.warning(
@@ -112,12 +142,14 @@ async def run_research(
         )
 
     mensajes = resultado.get("messages", [])
-    respuesta = ""
-    if mensajes and isinstance(mensajes[-1], AIMessage):
-        respuesta = str(mensajes[-1].content).strip()
+    turno_actual = _mensajes_del_turno_actual(mensajes)
 
-    fuentes = _extraer_fuentes(mensajes)
-    sin_soporte = _sin_soporte_en_busqueda(mensajes, fuentes)
+    respuesta = ""
+    if turno_actual and isinstance(turno_actual[-1], AIMessage):
+        respuesta = str(turno_actual[-1].content).strip()
+
+    fuentes = _extraer_fuentes(turno_actual)
+    sin_soporte = _sin_soporte_en_busqueda(turno_actual, fuentes)
     if not respuesta or sin_soporte:
         estado = "sin_suficiente_info"
     else:
@@ -130,3 +162,26 @@ async def run_research(
         fuentes=fuentes,
         revisiones=0,
     )
+
+
+async def get_thread_history(thread_id: str) -> ThreadHistoryResponse:
+    agente = _obtener_agente()
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = await agente.aget_state(config)
+    mensajes_raw = snapshot.values.get(
+        "messages", []) if snapshot.values else []
+
+    historial = []
+    for mensaje in mensajes_raw:
+        if isinstance(mensaje, HumanMessage):
+            contenido = str(mensaje.content).strip()
+            if contenido:
+                historial.append(HistoryMessage(
+                    rol="user", contenido=contenido))
+        elif isinstance(mensaje, AIMessage):
+            contenido = str(mensaje.content).strip()
+            if contenido:
+                historial.append(HistoryMessage(
+                    rol="assistant", contenido=contenido))
+
+    return ThreadHistoryResponse(thread_id=thread_id, mensajes=historial)
