@@ -23,7 +23,7 @@ class SourceItem(BaseModel):
 class ResearchResponse(BaseModel):
     thread_id: str
     respuesta: str
-    estado: Literal["completado", "sin_suficiente_info"]
+    estado: Literal["completado", "sin_suficiente_info", "rechazado"]
     fuentes: list[SourceItem]
     revisiones: int = Field(ge=0)
 

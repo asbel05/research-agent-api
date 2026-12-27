@@ -16,6 +16,8 @@ from research_agent_api.graph.research_graph import (
     _extraer_fuentes_nuevas,
     _formatear_historial,
     _neutralizar,
+    decidir_desde_revisor,
+    decidir_desde_supervisor,
 )
 from research_agent_api.schemas.research import ResearchRequest, ResearchResponse
 from research_agent_api.tools import research_tools
@@ -23,7 +25,8 @@ from research_agent_api.tools import research_tools
 
 def test_research_request_recorta_espacios():
     req = ResearchRequest(
-        pregunta="  ¿Qué es LangGraph?  ", thread_id="  hilo_1  ")
+        pregunta="  ¿Qué es LangGraph?  ", thread_id="  hilo_1  "
+    )
     assert req.pregunta == "¿Qué es LangGraph?"
     assert req.thread_id == "hilo_1"
 
@@ -58,6 +61,17 @@ def test_research_response_rechaza_estado_invalido_y_revisiones_negativas():
             fuentes=[],
             revisiones=-1,
         )
+
+
+def test_research_response_acepta_estado_rechazado():
+    res = ResearchResponse(
+        thread_id="abc",
+        respuesta="Lo siento, no puedo procesar esa solicitud.",
+        estado="rechazado",
+        fuentes=[],
+        revisiones=0,
+    )
+    assert res.estado == "rechazado"
 
 
 def test_get_current_date_devuelve_formato_iso():
@@ -104,8 +118,11 @@ def test_search_web_maneja_sin_resultados_con_tool_exception(monkeypatch):
         def invoke(self, _payload):
             raise ToolException("No search results found")
 
-    monkeypatch.setattr(research_tools, "TavilySearch",
-                        FakeTavilySinResultados)
+    monkeypatch.setattr(
+        research_tools,
+        "TavilySearch",
+        FakeTavilySinResultados,
+    )
     resultado = research_tools.search_web.invoke({"query": "tema inexistente"})
     assert "No se encontraron resultados web" in resultado
 
@@ -154,8 +171,11 @@ def test_formatear_historial_respeta_ventana_y_omite_pregunta_actual(monkeypatch
 def test_extraer_fuentes_nuevas_evita_duplicados_y_filtra_tools():
     existentes = [{"titulo": "Previo", "url": "https://ejemplo.com/1"}]
     mensajes = [
-        ToolMessage(content="2026-12-25", tool_call_id="c1",
-                    name="get_current_date"),
+        ToolMessage(
+            content="2026-12-25",
+            tool_call_id="c1",
+            name="get_current_date",
+        ),
         ToolMessage(
             content=(
                 "Título: Duplicado\nURL: https://ejemplo.com/1\nResumen: texto\n\n---\n\n"
@@ -171,6 +191,44 @@ def test_extraer_fuentes_nuevas_evita_duplicados_y_filtra_tools():
     assert fuentes[0]["url"] == "https://ejemplo.com/1"
     assert fuentes[1]["titulo"] == "Nuevo"
     assert fuentes[1]["url"] == "https://ejemplo.com/2"
+
+
+def test_decidir_desde_supervisor_enruta_segun_siguiente_paso():
+    assert decidir_desde_supervisor(
+        {"siguiente_paso": "investigador"}) == "investigador"
+    assert (
+        decidir_desde_supervisor({"siguiente_paso": "redactor_revisor"})
+        == "redactor_revisor"
+    )
+    assert decidir_desde_supervisor(
+        {"siguiente_paso": "finalizar"}) == "finalizar"
+
+
+def test_decidir_desde_revisor_respeta_accion_y_tope(monkeypatch):
+    monkeypatch.setattr(
+        "research_agent_api.graph.research_graph.settings.max_revisions",
+        2,
+    )
+    assert (
+        decidir_desde_revisor({"accion": "revisar", "revisiones": 1})
+        == "investigador"
+    )
+    assert (
+        decidir_desde_revisor({"accion": "revisar", "revisiones": 2})
+        == "investigador"
+    )
+    assert (
+        decidir_desde_revisor({"accion": "revisar", "revisiones": 3})
+        == "finalizar"
+    )
+    assert (
+        decidir_desde_revisor({"accion": "completar", "revisiones": 0})
+        == "finalizar"
+    )
+    assert (
+        decidir_desde_revisor({"accion": "rechazar", "revisiones": 0})
+        == "finalizar"
+    )
 
 
 def test_exception_handlers_no_filtran_detalles_internos():

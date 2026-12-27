@@ -54,11 +54,9 @@ async def run_research(
         "hallazgos": "",
         "fuentes": [],
         "borrador": "",
-        "tiene_soporte": False,
-        "aprobado": False,
+        "accion": "sin_info",
         "motivo_revision": "",
         "revisiones": 0,
-        "ya_reviso": False,
         "siguiente_paso": "investigador",
         "estado_final": "sin_suficiente_info",
     }
