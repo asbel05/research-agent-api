@@ -12,6 +12,12 @@ API REST construida con **FastAPI**, **LangGraph**, **Groq** (`openai/gpt-oss-12
 - `langgraph-checkpoint-postgres` (`AsyncPostgresSaver`) + `psycopg` v3 (`AsyncConnectionPool`)
 - `pytest` + `ruff`
 
+## Flujo
+- `supervisor`: enruta a `investigador`, a `redactor_revisor` (si basta con `<historial>`) o directo a `finalizar` con `estado="rechazado"` si detecta manipulación o intento de extraer instrucciones (sin ejecutar búsquedas web).
+- `investigador`: agente ReAct con `search_web` y `get_current_date`; extrae las fuentes reales desde los `ToolMessage`.
+- `redactor_revisor`: redacta apoyándose solo en `<hallazgos>` e `<historial>` y decide `accion` (`completar`, `revisar`, `sin_info` o `rechazar`); si es `revisar` dentro de `MAX_REVISIONS`, vuelve directo a `investigador`.
+- `finalizar`: fija `estado` (`completado`, `sin_suficiente_info` o `rechazado`) y guarda la respuesta final en PostgreSQL.
+
 ## Estructura
 ```text
 research-agent-api/
@@ -24,13 +30,13 @@ research-agent-api/
 │   ├── schemas/research.py         # DTOs Pydantic (request, response, historial)
 │   ├── tools/research_tools.py     # Tools get_current_date y search_web (Tavily)
 │   ├── graph/
-│   │   ├── state.py                # ResearchState y esquemas estructurados internos
-│   │   └── research_graph.py       # Grafo multiagente y prompts con mitigaciones OWASP LLM
+│   │   ├── state.py                # ResearchState, SupervisorDecision y ReviewResult (`accion`)
+│   │   └── research_graph.py       # Grafo multiagente, enrutamiento explícito y mitigaciones OWASP LLM
 │   ├── services/agent_service.py   # Ejecución del grafo, historial y traducción de errores
 │   └── routers/research.py         # Endpoints POST /research y GET /threads/{thread_id}/history
 └── tests/
     ├── conftest.py                 # Variables de entorno de prueba para pytest
-    └── test_research_agent.py      # 19 pruebas unitarias (sin Postgres, Groq ni Tavily)
+    └── test_research_agent.py      # 22 pruebas unitarias (sin Postgres, Groq ni Tavily)
 ```
 
 ## Cómo ejecutar en local
@@ -73,7 +79,7 @@ uv run ruff check src\ tests\
 | Método | Ruta | Descripción |
 |---|---|---|
 | `GET` | `/health` | Verifica estado de la API, modelo y conexión con PostgreSQL (`503` si falla) |
-| `POST` | `/research` | Ejecuta el grafo multiagente (`pregunta` y `thread_id` opcional) y devuelve respuesta, estado, fuentes reales y revisiones |
+| `POST` | `/research` | Ejecuta el grafo multiagente (`pregunta` y `thread_id` opcional) y devuelve respuesta, `estado` (`completado`, `sin_suficiente_info` o `rechazado`), fuentes reales y revisiones |
 | `GET` | `/threads/{thread_id}/history` | Devuelve los mensajes `user` y `assistant` guardados en PostgreSQL para ese `thread_id` |
 
 ## Nota
